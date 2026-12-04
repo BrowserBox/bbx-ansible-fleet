@@ -1,0 +1,18 @@
+all:
+  children:
+    browserbox:
+      hosts:
+        browserbox1:
+          ansible_host: 192.0.2.11
+          bbx_hostname: one.example.com
+        browserbox2:
+          ansible_host: 192.0.2.12
+          bbx_hostname: two.example.com
+      vars:
+        ansible_user: ubuntu
+        bbx_email: admin@example.com
+        # Your SSH client's public address or management network; replace this.
+        bbx_ssh_cidr: 192.0.2.0/24
+        # Empty when the existing proxy or tunnel runs on the same host.
+        # For a remote reverse proxy, use its private source CIDR instead.
+        bbx_proxy_cidr: ''

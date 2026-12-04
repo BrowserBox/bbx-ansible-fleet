@@ -1,0 +1,57 @@
+# BrowserBox on multiple Ubuntu hosts with Ansible
+
+**Draft:** this recipe has not yet been verified through licence activation, startup, proxying, or a browser session. Do not publish it as an end-to-end tested deployment until those steps pass on a licensed installation.
+
+The playbook installs one BrowserBox instance per Ubuntu 24.04 host using the [public installer](https://browserbox.io/install.sh). You provide an existing TLS reverse proxy or Cloudflare Tunnel and a hostname for each host. This is a multi-host recipe, not `bbx fleet` seat-pool orchestration. BrowserBox is separately licensed; [get an evaluation key](https://browserbox.io/go/gh-recipe-ansible?to=evaluate).
+
+## Before you run
+
+- Ansible Core on the control machine; SSH access and passwordless sudo on each fresh Ubuntu 24.04 target. Review the [BrowserBox terms](https://github.com/BrowserBox/BrowserBox/blob/main/LICENSE.md) before installing. The installer email records agreement to the terms.
+- Set up DNS, TLS and your proxy or tunnel yourself. The [proxy guide](https://docs.browserbox.io/setup/) requires separate origins for the audio, document, main and DevTools services. For the default port, configure `p8886`, `p8887`, `p8888` and `p8889` subdomains of each host's `bbx_hostname`, route each to the corresponding HTTP port, and support WebSocket upgrades. Open the main `p8888` origin. A single-origin proxy does not carry all services correctly. Provision distinct hostnames and routes for each host; this recipe does not configure or verify the edge.
+- Allow outbound HTTPS for the installer, updates and the four licence endpoints in the [network requirements](https://docs.browserbox.io/installation/). The full installer installs packages and may upgrade the OS. Use dedicated hosts.
+- UFW is enabled with a deny-incoming policy. SSH port 22 is allowed only from `bbx_ssh_cidr`; set it to the address or network you actually use. If your proxy runs on the same host, leave `bbx_proxy_cidr` empty: loopback traffic does not need a UFW rule. For a remote proxy, set its private source CIDR; the playbook permits only TCP 8886-8889 from that CIDR. The proxy-to-host HTTP connection needs a trusted private network. Review existing UFW rules before running: the playbook preserves them and does not remove broad rules or old CIDRs. Configure equivalent IPv6 restrictions and an upstream firewall as appropriate.
+- The live installer restores an active UFW after a full install, but v21.0.3 `bbx stop` can still disable it. The playbooks restore UFW in an `always` block; this does not prevent a temporary gap or recovery after a host/control connection failure. Protect the host with an independent upstream firewall and verify `sudo ufw status` after install and teardown. See the [firewall warning](https://docs.browserbox.io/installation/).
+- The `bbx` service account has passwordless root sudo for the installer and BrowserBox operations. Restrict access to this account and use dedicated machines.
+
+## Configure and deploy
+
+Copy the example and replace every hostname, address, email and management CIDR. Add as many hosts as needed. Verify SSH host keys using your provider's trusted channel.
+
+```sh
+cp inventory.example.yml inventory.yml
+$EDITOR inventory.yml
+export BBX_LICENSE_KEY
+ansible-playbook -i inventory.yml deploy.yml
+```
+
+Set `BBX_LICENSE_KEY` securely in your shell before the playbook. Alternatively create an Ansible Vault file containing `bbx_license_key`, then run `ansible-playbook -i inventory.yml -e @vault.yml --ask-vault-pass deploy.yml`. Never commit the inventory if it contains sensitive network information, the vault password, or the key. The playbook suppresses sensitive Ansible output; the documented `bbx certify` interface passes the key as a process argument on the target, so restrict access to that host and its process list.
+
+The playbook stores installation and configuration markers on each host and avoids repeating those steps on a normal rerun. Run the same command a second time to check idempotence. These markers do not implement upgrades or licence rotation; see below before changing them. A failed task stops the affected host and Ansible reports a nonzero exit status.
+
+## Verify and remove
+
+The first run without a key deliberately fails at `Require a licence before activation` on each host, with `Supply BBX_LICENSE_KEY or an encrypted vault variable before activation.` This is a nonzero exit, not a successful deployment. With a key, a successful run should end in `PLAY RECAP` with `failed=0` for every host; repeat it and check `changed=0`. The licensed result and its exact output have not been verified yet.
+
+After a licensed run, check each host privately:
+
+```sh
+ssh ubuntu@HOST 'sudo ufw status verbose; sudo -H -u bbx bbx status --json'
+```
+
+UFW should report `Status: active` and `deny (incoming)`; BrowserBox status should report `"running":true`. Obtain the login link from the BrowserBox account and keep it private: it contains a reusable bearer token. Route it through the main `p8888` facade and test the login, browser, audio and DevTools from a client outside the host. A local listening port does not prove the edge routes work.
+
+The markers in `/var/lib/bbx-ansible-fleet` deliberately prevent an automatic re-setup, which would rotate the login token. Changing hostname or port fails until the operator explicitly reconfigures. For this draft, tear down and redeploy to change those values; back up any data you need first. To replace a licence, follow the [licensing guide](https://docs.browserbox.io/licensing/) and manage the certification marker deliberately. The recipe does not install a boot-time service or manage upgrades; rerun the playbook after a reboot and manage updates separately.
+
+Teardown is destructive: BrowserBox's uninstall removes its config and website data, and this recipe removes the dedicated `bbx` account and home. It is intended for dedicated hosts only.
+
+```sh
+ansible-playbook -i inventory.yml teardown.yml
+```
+
+A successful teardown ends with `failed=0` for each host. The tested unlicensed path removed `/usr/local/bin/bbx`, the recipe markers, the account and its sudo grant, and left UFW active. The running-instance stop path has not been tested. Existing firewall rules, packages, installer-created system groups and other machine changes are retained; review them or destroy the dedicated hosts. UFW may be disabled briefly by the affected BrowserBox version, so check it immediately and keep an independent firewall in place.
+
+## Test status
+
+On two disposable Ubuntu 24.04 hosts, the public full installer completed, the missing-key check stopped the play, a repeat made zero changes before that check, and the unlicensed teardown removed the CLI. The hosts had first received a partial root-invoked install attempt; this is not a clean-host end-to-end proof. A local-proxy firewall probe blocked an outside connection to a temporary listener while loopback worked. Remote-proxy rules were added separately; proxy routing, licence certification, setup, startup, running teardown, and a real browser session remain untested. The root installer handoff observed during the test omitted `BBX_EXTERNAL_TLS`; the playbook runs the installer directly as the dedicated non-root account to preserve it.
+
+Recipe files are MIT licensed. BrowserBox itself is proprietary software under its own licence.

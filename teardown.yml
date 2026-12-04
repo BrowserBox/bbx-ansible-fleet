@@ -1,0 +1,79 @@
+---
+- name: Remove BrowserBox from the selected hosts
+  hosts: browserbox
+  become: true
+  vars:
+    bbx_user: bbx
+  tasks:
+    - name: Check for BrowserBox
+      ansible.builtin.stat:
+        path: /usr/local/bin/bbx
+      register: bbx_binary
+    - name: Stop and uninstall BrowserBox
+      when: bbx_binary.stat.exists
+      block:
+        - name: Check runtime status
+          ansible.builtin.command: /usr/local/bin/bbx status --json
+          become_user: "{{ bbx_user }}"
+          environment:
+            HOME: "/home/{{ bbx_user }}"
+            BBX_NO_UPDATE: 'true'
+          register: bbx_status
+          changed_when: false
+          no_log: true
+        - name: Stop a running instance
+          ansible.builtin.command: /usr/local/bin/bbx stop
+          become_user: "{{ bbx_user }}"
+          environment:
+            HOME: "/home/{{ bbx_user }}"
+            BBX_NO_UPDATE: 'true'
+          no_log: true
+          when: (bbx_status.stdout_lines | select('match', '^\\{') | first | from_json).running | bool
+        - name: Uninstall BrowserBox
+          ansible.builtin.command:
+            argv: [/usr/local/bin/bbx, uninstall]
+            stdin: |
+              yes
+              yes
+              yes
+              yes
+              yes
+              yes
+          become_user: "{{ bbx_user }}"
+          environment:
+            HOME: "/home/{{ bbx_user }}"
+            BBX_NO_UPDATE: 'true'
+          no_log: true
+        - name: Verify the command removed the CLI
+          ansible.builtin.stat:
+            path: /usr/local/bin/bbx
+          register: bbx_after_uninstall
+        - name: Fail if BrowserBox remains installed
+          ansible.builtin.assert:
+            that: not bbx_after_uninstall.stat.exists
+            fail_msg: BrowserBox uninstall did not remove the CLI; inspect the host.
+      always:
+        - name: Check UFW after stop or uninstall
+          ansible.builtin.command: ufw status
+          register: ufw_after_remove
+          changed_when: false
+        - name: Restore UFW after stop or uninstall
+          ansible.builtin.command: ufw --force enable
+          when: "'Status: active' not in ufw_after_remove.stdout"
+    - name: Remove recipe markers
+      ansible.builtin.file:
+        path: /var/lib/bbx-ansible-fleet
+        state: absent
+    - name: Remove recipe sudo grant
+      ansible.builtin.file:
+        path: /etc/sudoers.d/bbx-ansible-fleet
+        state: absent
+    - name: Remove installer-created account sudo grant if present
+      ansible.builtin.file:
+        path: "/etc/sudoers.d/99-browserbox-{{ bbx_user }}"
+        state: absent
+    - name: Remove the dedicated BrowserBox account and home
+      ansible.builtin.user:
+        name: "{{ bbx_user }}"
+        state: absent
+        remove: true

@@ -1,0 +1,200 @@
+---
+- name: Install BrowserBox on each host
+  hosts: browserbox
+  become: true
+  vars:
+    bbx_user: bbx
+    bbx_port: 8888
+    bbx_license_key: "{{ lookup('ansible.builtin.env', 'BBX_LICENSE_KEY') }}"
+  pre_tasks:
+    - name: Check the target and required settings
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['distribution'] == 'Ubuntu'
+          - ansible_facts['distribution_version'] == '24.04'
+          - bbx_hostname is defined and bbx_hostname | length > 0
+          - bbx_email is defined and bbx_email | length > 0
+          - bbx_ssh_cidr is defined and bbx_ssh_cidr | length > 0
+        fail_msg: Set a hostname, email and SSH source CIDR for each Ubuntu 24.04 host.
+  tasks:
+    - name: Install prerequisites
+      ansible.builtin.apt:
+        name: [curl, ufw, acl, sudo]
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+    - name: Create BrowserBox user
+      ansible.builtin.user:
+        name: "{{ bbx_user }}"
+        shell: /bin/bash
+        create_home: true
+    - name: Allow the installation account to use sudo without a password
+      ansible.builtin.copy:
+        dest: /etc/sudoers.d/bbx-ansible-fleet
+        content: "{{ bbx_user }} ALL=(ALL) NOPASSWD:ALL\n"
+        mode: '0440'
+        validate: /usr/sbin/visudo -cf %s
+    - name: Allow SSH from the management network before enabling UFW
+      ansible.builtin.command:
+        argv: [ufw, allow, from, "{{ bbx_ssh_cidr }}", to, any, port, '22', proto, tcp]
+      register: ssh_rule
+      changed_when: "'Skipping' not in ssh_rule.stdout"
+    - name: Allow a remote proxy to reach the four documented services
+      tags: [proxy_rules]
+      ansible.builtin.command:
+        argv: [ufw, allow, from, "{{ bbx_proxy_cidr }}", to, any, port, "{{ item | string }}", proto, tcp]
+      loop: "{{ range(bbx_port | int - 2, bbx_port | int + 2) | list }}"
+      when: bbx_proxy_cidr | default('') | length > 0
+      register: proxy_rule
+      changed_when: "'Skipping' not in proxy_rule.stdout"
+    - name: Check whether UFW is active
+      ansible.builtin.command: ufw status
+      register: ufw_before
+      changed_when: false
+    - name: Enable UFW
+      ansible.builtin.command: ufw --force enable
+      when: "'Status: active' not in ufw_before.stdout"
+    - name: Inspect UFW policy
+      ansible.builtin.command: ufw status verbose
+      register: ufw_status
+      changed_when: false
+    - name: Require a deny-incoming policy
+      ansible.builtin.assert:
+        that:
+          - "'Status: active' in ufw_status.stdout"
+          - "'deny (incoming)' in ufw_status.stdout"
+        fail_msg: Set UFW default incoming policy to deny before proceeding.
+    - name: Check whether the public installer completed
+      ansible.builtin.stat:
+        path: /var/lib/bbx-ansible-fleet/installed
+      register: bbx_installed
+    - name: Run the public full installer once
+      when: not bbx_installed.stat.exists
+      block:
+        - name: Fetch the official installer
+          ansible.builtin.get_url:
+            url: https://browserbox.io/install.sh
+            dest: /tmp/bbx-public-install.sh
+            mode: '0755'
+        - name: Install BrowserBox and host dependencies
+          ansible.builtin.command: bash /tmp/bbx-public-install.sh --yes
+          become_user: "{{ bbx_user }}"
+          no_log: true
+          async: 1800
+          poll: 15
+          environment:
+            HOME: "/home/{{ bbx_user }}"
+            BBX_INSTALL_USER: "{{ bbx_user }}"
+            BBX_INSTALL_HOSTNAME: "{{ bbx_hostname }}"
+            BBX_INSTALL_EMAIL: "{{ bbx_email }}"
+            BBX_EXTERNAL_TLS: 'true'
+            BBX_FULL_INSTALL: 'true'
+        - name: Create recipe state directory
+          ansible.builtin.file:
+            path: /var/lib/bbx-ansible-fleet
+            state: directory
+            mode: '0755'
+        - name: Record successful install
+          ansible.builtin.file:
+            path: /var/lib/bbx-ansible-fleet/installed
+            state: touch
+            mode: '0644'
+      always:
+        - name: Check UFW after installation
+          ansible.builtin.command: ufw status
+          register: ufw_after_install
+          changed_when: false
+        - name: Restore UFW even if installation fails
+          ansible.builtin.command: ufw --force enable
+          when: "'Status: active' not in ufw_after_install.stdout"
+    - name: Check whether a licence was supplied
+      ansible.builtin.set_fact:
+        bbx_has_license: "{{ bbx_license_key | length > 0 }}"
+      no_log: true
+    - name: Require a licence before activation
+      ansible.builtin.assert:
+        that: bbx_has_license | bool
+        fail_msg: Supply BBX_LICENSE_KEY or an encrypted vault variable before activation.
+    - name: Activate and configure BrowserBox
+      block:
+        - name: Check certification marker
+          ansible.builtin.stat:
+            path: /var/lib/bbx-ansible-fleet/certified
+          register: bbx_certified
+        - name: Certify the licence
+          ansible.builtin.command:
+            argv: [/usr/local/bin/bbx, certify, "{{ bbx_license_key }}"]
+          become_user: "{{ bbx_user }}"
+          environment:
+            HOME: "/home/{{ bbx_user }}"
+            BBX_NO_UPDATE: 'true'
+          no_log: true
+          when: not bbx_certified.stat.exists
+        - name: Record successful certification
+          ansible.builtin.file:
+            path: /var/lib/bbx-ansible-fleet/certified
+            state: touch
+            mode: '0600'
+          when: not bbx_certified.stat.exists
+        - name: Check configuration marker
+          ansible.builtin.stat:
+            path: /var/lib/bbx-ansible-fleet/configured
+          register: bbx_configured
+        - name: Read existing configuration marker
+          ansible.builtin.slurp:
+            src: /var/lib/bbx-ansible-fleet/configured
+          register: bbx_saved_config
+          when: bbx_configured.stat.exists
+        - name: Refuse an implicit hostname or port change
+          ansible.builtin.assert:
+            that: "(bbx_saved_config.content | b64decode | trim) == (bbx_hostname ~ ':' ~ bbx_port)"
+            fail_msg: Follow the README reconfiguration steps before changing hostname or port.
+          when: bbx_configured.stat.exists
+        - name: Configure the HTTP backend once
+          ansible.builtin.command:
+            argv: [/usr/local/bin/bbx, setup, --hostname, "{{ bbx_hostname }}", --port, "{{ bbx_port | string }}", --backend, http]
+          become_user: "{{ bbx_user }}"
+          environment:
+            HOME: "/home/{{ bbx_user }}"
+            BBX_EXTERNAL_TLS: 'true'
+            BBX_NO_UPDATE: 'true'
+          no_log: true
+          when: not bbx_configured.stat.exists
+        - name: Record configured hostname and port
+          ansible.builtin.copy:
+            dest: /var/lib/bbx-ansible-fleet/configured
+            content: "{{ bbx_hostname }}:{{ bbx_port }}\n"
+            mode: '0600'
+          when: not bbx_configured.stat.exists
+        - name: Check runtime status
+          ansible.builtin.command: /usr/local/bin/bbx status --json
+          become_user: "{{ bbx_user }}"
+          environment:
+            HOME: "/home/{{ bbx_user }}"
+            BBX_NO_UPDATE: 'true'
+          register: bbx_status
+          changed_when: false
+          no_log: true
+        - name: Start BrowserBox when stopped
+          ansible.builtin.command: /usr/local/bin/bbx start
+          become_user: "{{ bbx_user }}"
+          environment:
+            HOME: "/home/{{ bbx_user }}"
+            BBX_EXTERNAL_TLS: 'true'
+            BBX_NO_UPDATE: 'true'
+          no_log: true
+          when: not ((bbx_status.stdout_lines | select('match', '^\\{') | first | from_json).running | bool)
+        - name: Wait for the local main service
+          ansible.builtin.wait_for:
+            host: 127.0.0.1
+            port: "{{ bbx_port }}"
+            timeout: 60
+          changed_when: false
+      always:
+        - name: Check UFW after BrowserBox commands
+          ansible.builtin.command: ufw status
+          register: ufw_after_start
+          changed_when: false
+        - name: Restore UFW if a BrowserBox command disabled it
+          ansible.builtin.command: ufw --force enable
+          when: "'Status: active' not in ufw_after_start.stdout"
