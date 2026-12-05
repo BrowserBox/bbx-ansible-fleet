@@ -2,6 +2,8 @@
 
 **Draft:** a licensed single-host test completed deployment and teardown, but exposed unexpected UFW allow rules. A temporary single-origin tunnel returned HTTP 200 from the main endpoint; the four-origin proxy, a browser session, and multi-host operation remain untested. Keep an independent provider firewall in place.
 
+See the [on-premise remote browser isolation guide](https://browserbox.io/guides/on-premise-remote-browser-isolation).
+
 The playbook installs one BrowserBox instance per Ubuntu 24.04 host using the [public installer](https://browserbox.io/install.sh). You provide an existing TLS reverse proxy or Cloudflare Tunnel and a hostname for each host. This is a multi-host recipe, not `bbx fleet` seat-pool orchestration. BrowserBox is separately licensed; [get an evaluation key](https://browserbox.io/go/gh-recipe-ansible?to=evaluate).
 
 ## Before you run
