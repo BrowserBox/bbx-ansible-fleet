@@ -1,6 +1,6 @@
 # BrowserBox on multiple Ubuntu hosts with Ansible
 
-**Deploying with Ansible and need a key?** [**Get your product key**](https://browserbox.io/go/gh-recipe-ansible-readme-key?to=evaluate). The playbook stops without a valid key. Commercial is $119/seat/year. To try it first: $20/seat for 7 days with any email (refunded when you buy), or $5 for 14 days with a company domain.
+**Deploying with Ansible and need a key?** [**Get your product key**](https://browserbox.io/go/gh-recipe-ansible-readme-key?to=evaluate). The playbook stops without a valid key. Commercial is $149/seat/year. To try it first: $29/seat for 7 days with any email (refunded when you buy), or $5 for 14 days with a company domain.
 
 **Draft:** a licensed single-host test completed deployment and teardown, but exposed unexpected UFW allow rules. A temporary single-origin tunnel returned HTTP 200 from the main endpoint; the four-origin proxy, a browser session, and multi-host operation remain untested. Keep an independent provider firewall in place.
 
